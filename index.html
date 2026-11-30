@@ -1,24 +1,173 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de-CH">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stack the Tree · Tür 23</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Stack the Tree · Tür 23 · 24times26</title>
+<script src="https://cdn.jsdelivr.net/npm/matter-js@0.20.0/build/matter.min.js"></script>
 <style>
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f172a; color: #e2e8f0;
-         font-family: system-ui, -apple-system, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
-  .logo { font-size: 72px; }
-  h1 { margin: 8px 0; }
-  p { max-width: 32rem; line-height: 1.5; color: #94a3b8; }
-  a { color: #fbbf24; }
+  :root { --bg:#0f172a; --fg:#e2e8f0; --acc:#fbbf24; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif; touch-action:manipulation; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #hud { position:fixed; top:10px; left:12px; right:12px; display:flex; justify-content:space-between; z-index:4; pointer-events:none; }
+  .pill { background:rgba(15,23,42,.8); border:1px solid rgba(148,163,184,.35); border-radius:999px; padding:8px 14px; font-size:16px; font-weight:800; }
+  #hint { position:fixed; bottom:14px; left:0; right:0; text-align:center; color:#94a3b8; font-size:14px; font-weight:600; z-index:4; pointer-events:none; }
+  #overlay { position:fixed; inset:0; z-index:10; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(15,23,42,.93); padding:24px; text-align:center; }
+  #overlay.hidden { display:none; }
+  #overlay .logo { font-size:70px; }
+  #overlay h1 { margin:0; font-size:28px; }
+  #overlay p { margin:0; color:#94a3b8; max-width:34rem; line-height:1.55; }
+  #overlay .score { font-size:40px; font-weight:900; color:var(--acc); }
+  button { font:inherit; font-weight:700; border:0; border-radius:16px; padding:15px 26px; font-size:18px; background:var(--acc); color:#1f2937; cursor:pointer; }
+  button:active { transform:scale(.97); }
 </style>
 </head>
 <body>
-<main>
+<canvas id="cv"></canvas>
+<div id="hud">
+  <div class="pill" id="score">Höhe: 0 cm</div>
+  <div class="pill" id="best">Best: –</div>
+</div>
+<div id="hint">Tippe, um die Kugel fallen zu lassen 🎄</div>
+<div id="overlay">
   <div class="logo">🎄</div>
   <h1>Stack the Tree</h1>
-  <p>Staple wackelige Christbaumkugeln so hoch wie möglich.</p>
-  <p>Tür 23 öffnet am 23. Dezember. · <a href="https://github.com/24times26/mng-overview">24times26</a></p>
-</main>
+  <p>Die Christbaumkugel pendelt oben. Tippe, um sie fallen zu lassen, und staple so hoch wie möglich. Fällt der Turm, ist Schluss.</p>
+  <div class="score" id="ovScore"></div>
+  <button id="startBtn">Los stapeln</button>
+</div>
+<script>
+(() => {
+  const { Engine, Bodies, Body, Composite, Constraint, Events } = Matter;
+  const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+  const overlay = document.getElementById('overlay'), ovScore = document.getElementById('ovScore');
+  const scoreEl = document.getElementById('score'), bestEl = document.getElementById('best'), startBtn = document.getElementById('startBtn');
+  const BEST_KEY = 'stackTheTreeBest';
+  let W = 0, H = 0, dpr = 1;
+  let engine, world, ground, pendulum = null, pendulumAnchor = null, balls = [];
+  let running = false, raf = 0, last = 0;
+  const BALL_COLORS = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#a855f7', '#f97316'];
+  let ballIdx = 0;
+
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (ground) { Body.setPosition(ground, { x: W / 2, y: H - 18 }); ground.circleRadius = 0; }
+  }
+  window.addEventListener('resize', resize);
+
+  function setup() {
+    engine = Engine.create();
+    engine.gravity.y = 1;
+    world = engine.world;
+    ground = Bodies.rectangle(W / 2, H - 18, W * 2, 36, { isStatic: true, label: 'ground', friction: 0.9 });
+    Composite.add(world, ground);
+    // Seitenwände (unsichtbar)
+    Composite.add(world, [
+      Bodies.rectangle(-20, H / 2, 40, H * 2, { isStatic: true }),
+      Bodies.rectangle(W + 20, H / 2, 40, H * 2, { isStatic: true }),
+    ]);
+  }
+  function newPendulum() {
+    const x = W / 2, topY = 40;
+    const r = 22 + Math.random() * 6;
+    pendulumAnchor = Bodies.circle(x, topY, 4, { isStatic: true });
+    pendulum = Bodies.circle(x, topY + 130, r, {
+      restitution: 0.1, friction: 0.3, density: 0.0012,
+      label: 'ball', plugin: { color: BALL_COLORS[ballIdx % BALL_COLORS.length], r }
+    });
+    const rope = Constraint.create({ bodyA: pendulumAnchor, bodyB: pendulum, length: 130, stiffness: 0.02 });
+    Composite.add(world, [pendulumAnchor, pendulum, rope]);
+    pendulum.rope = rope; pendulum.r = r;
+  }
+  function drop() {
+    if (!pendulum || !running) return;
+    Composite.remove(world, pendulum.rope);
+    balls.push(pendulum);
+    pendulum = null;
+    setTimeout(newPendulum, 350);
+  }
+  function maxHeight() {
+    if (!balls.length) return 0;
+    const gy = H - 36;
+    let max = 0;
+    for (const b of balls) max = Math.max(max, gy - (b.position.y + b.plugin.r));
+    return max;
+  }
+  function checkFall() {
+    for (const b of balls) {
+      if (b.position.y > H + 60 || b.position.x < -40 || b.position.x > W + 40) return true;
+    }
+    // Turm kippt: Ball deutlich unter der Plattform und nicht pendelnd
+    return false;
+  }
+
+  function loop(now) {
+    if (!running) return;
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    Engine.update(engine, dt * 1000);
+    const h = maxHeight();
+    scoreEl.textContent = 'Höhe: ' + Math.round(h * 0.5) + ' cm';
+    if (checkFall()) return gameOver();
+    draw();
+    raf = requestAnimationFrame(loop);
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // Hintergrund
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0b1a12'); g.addColorStop(1, '#0f172a');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // Boden
+    ctx.fillStyle = '#3f2d1a';
+    ctx.fillRect(0, H - 36, W, 36);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, H - 40, W, 6);
+    // Kugeln
+    for (const b of [...balls, ...(pendulum ? [pendulum] : [])]) {
+      const r = b.plugin.r;
+      ctx.fillStyle = b.plugin.color;
+      ctx.beginPath(); ctx.arc(b.position.x, b.position.y, r, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.75)';
+      ctx.beginPath(); ctx.arc(b.position.x - r * 0.3, b.position.y - r * 0.3, r * 0.25, 0, 6.29); ctx.fill();
+      // Aufhänger
+      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(b.position.x, b.position.y - r - 4, 4, 0, 6.29); ctx.stroke();
+    }
+  }
+  function start() {
+    if (!engine) { resize(); setup(); }
+    Composite.clear(world, false);
+    Composite.add(world, ground);
+    Composite.add(world, [
+      Bodies.rectangle(-20, H / 2, 40, H * 2, { isStatic: true }),
+      Bodies.rectangle(W + 20, H / 2, 40, H * 2, { isStatic: true }),
+    ]);
+    balls = []; ballIdx = 0; newPendulum();
+    running = true; last = performance.now();
+    overlay.classList.add('hidden');
+    cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
+  }
+  function gameOver() {
+    running = false; cancelAnimationFrame(raf);
+    const h = Math.round(maxHeight() * 0.5);
+    const best = +(localStorage.getItem(BEST_KEY) || 0);
+    if (h > best) localStorage.setItem(BEST_KEY, String(h));
+    bestEl.textContent = 'Best: ' + Math.max(best, h) + ' cm';
+    ovScore.textContent = h + ' cm · Best: ' + Math.max(best, h) + ' cm';
+    startBtn.textContent = 'Nochmal';
+    overlay.classList.remove('hidden');
+  }
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); drop(); });
+  startBtn.addEventListener('click', start);
+  resize(); setup();
+  const b = localStorage.getItem(BEST_KEY);
+  bestEl.textContent = 'Best: ' + (b ? b + ' cm' : '–');
+})();
+</script>
 </body>
 </html>

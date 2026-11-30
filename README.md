@@ -6,10 +6,10 @@
 
 ## MVP / PoC
 
-- [ ] matter.js-Physik
-- [ ] Kugel pendelt oben, Tippen lässt sie fallen
-- [ ] Stapeln auf Plattform; Turm fällt → Ende
-- [ ] Höhe = Score, Highscore lokal
+- [x] matter.js-Physik
+- [x] Kugel pendelt oben, Tippen lässt sie fallen
+- [x] Stapeln auf Plattform; Turm fällt → Ende
+- [x] Höhe = Score, Highscore lokal
 
 **Fertig, wenn** Zwei Minuten Spass, Physik ist stabil.
 
@@ -34,8 +34,8 @@ Den Inhalt von [`PROMPT.md`](PROMPT.md) in Claude, ChatGPT oder ein anderes Mode
 
 ## Log
 
-- Modell(e):
-- Aktive Prompting-Zeit:
-- Von Hand korrigiert:
-- Bester Prompt:
+- Modell(e): Vibe Code (mistral-large-4-0), umgesetzt auf Basis von PROMPT.md
+- Aktive Prompting-Zeit: 1 Session
+- Von Hand korrigiert: nein
+- Bester Prompt: PROMPT.md unverändert
 - Link: https://24times26.github.io/23-stack-the-tree/
