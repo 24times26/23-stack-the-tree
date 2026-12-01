@@ -2,9 +2,9 @@
 <html lang="de-CH">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stack the Tree · Tür 23 · 24times26</title>
-<script src="https://cdn.jsdelivr.net/npm/matter-js@0.20.0/build/matter.min.js"></script>
+
 <style>
   :root { --bg:#0f172a; --fg:#e2e8f0; --acc:#fbbf24; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -23,6 +23,23 @@
   button { font:inherit; font-weight:700; border:0; border-radius:16px; padding:15px 26px; font-size:18px; background:var(--acc); color:#1f2937; cursor:pointer; }
   button:active { transform:scale(.97); }
 </style>
+<style>
+:root { --bg:#102a30; --fg:#fff9ed; --acc:#ffdb88; }
+#hud { top:max(12px,env(safe-area-inset-top)); left:max(12px,env(safe-area-inset-left)); right:max(12px,env(safe-area-inset-right)); }
+.pill { background:#102a30; font-variant-numeric:tabular-nums; font-size:clamp(.83rem,4vw,1.25rem); }
+#hint { bottom:max(12px,env(safe-area-inset-bottom)); color:#f2f8f3; }
+#overlay { background:#102a30ed; overflow:auto; justify-content:safe center; padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left)); }
+#overlay h1 { font-size:clamp(2rem,8vw,4.2rem); }
+#overlay p { color:#dbece9; }
+#overlay #error { color:#ffd0c1; }
+#ovScore:empty,#error:empty { display:none; }
+canvas { touch-action:none; }
+</style>
+<style>
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+button:where(:not([disabled])) { min-height: 44px; min-width: 44px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
+</style>
 </head>
 <body>
 <canvas id="cv"></canvas>
@@ -30,143 +47,185 @@
   <div class="pill" id="score">Höhe: 0 cm</div>
   <div class="pill" id="best">Best: –</div>
 </div>
-<div id="hint">Tippe, um die Kugel fallen zu lassen 🎄</div>
+<div id="hint">Zum Fallenlassen tippen</div>
 <div id="overlay">
   <div class="logo">🎄</div>
   <h1>Stack the Tree</h1>
-  <p>Die Christbaumkugel pendelt oben. Tippe, um sie fallen zu lassen, und staple so hoch wie möglich. Fällt der Turm, ist Schluss.</p>
+  <p id="help">Die Christbaumkugel pendelt oben. Tippe, um sie fallen zu lassen, und staple so hoch wie möglich. Fällt der Turm, ist Schluss.</p>
   <div class="score" id="ovScore"></div>
-  <button id="startBtn">Los stapeln</button>
+  <button id="startBtn">Physik lädt …</button>
+  <p id="error" role="status"></p>
 </div>
 <script>
 (() => {
-  const { Engine, Bodies, Body, Composite, Constraint, Events } = Matter;
   const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
-  const overlay = document.getElementById('overlay'), ovScore = document.getElementById('ovScore');
-  const scoreEl = document.getElementById('score'), bestEl = document.getElementById('best'), startBtn = document.getElementById('startBtn');
-  const BEST_KEY = 'stackTheTreeBest';
-  let W = 0, H = 0, dpr = 1;
-  let engine, world, ground, pendulum = null, pendulumAnchor = null, balls = [];
-  let running = false, raf = 0, last = 0;
-  const BALL_COLORS = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#a855f7', '#f97316'];
-  let ballIdx = 0;
+  const overlay = document.getElementById('overlay'), result = document.getElementById('ovScore');
+  const score = document.getElementById('score'), record = document.getElementById('best'), startBtn = document.getElementById('startBtn');
+  const error = document.getElementById('error'), hint = document.getElementById('hint');
+  const COLORS = ['#f37976','#8ed8f8','#f4d77b','#8bd7a8','#cfacf4','#ffb179'];
+  const KEY = 'stackTheTreeBest', R = 23, PLATFORM = 124, STEP = 1000 / 60;
+  let physics, library, engine, balls = [], lastDrop = 0, spawnAt = 0, pending, settledCount = 0;
+  let width = 0, height = 0, pixelRatio = 1, scale = 1, camera = 0;
+  let playing = false, paused = false, frame = 0, last = 0, accumulated = 0, clock = 0;
+  let scoreCm = 0, best = 0;
+  try {
+    const saved = Number(localStorage.getItem(KEY));
+    if (Number.isSafeInteger(saved) && saved > 0) best = saved;
+  } catch {}
+  function showRecord() { record.textContent = 'Rekord: ' + (best ? best + ' cm' : '–'); }
+  showRecord();
 
-  function resize() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-    W = window.innerWidth; H = window.innerHeight;
-    cv.width = W * dpr; cv.height = H * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (ground) { Body.setPosition(ground, { x: W / 2, y: H - 18 }); ground.circleRadius = 0; }
-  }
-  window.addEventListener('resize', resize);
-
-  function setup() {
-    engine = Engine.create();
-    engine.gravity.y = 1;
-    world = engine.world;
-    ground = Bodies.rectangle(W / 2, H - 18, W * 2, 36, { isStatic: true, label: 'ground', friction: 0.9 });
-    Composite.add(world, ground);
-    // Seitenwände (unsichtbar)
-    Composite.add(world, [
-      Bodies.rectangle(-20, H / 2, 40, H * 2, { isStatic: true }),
-      Bodies.rectangle(W + 20, H / 2, 40, H * 2, { isStatic: true }),
-    ]);
-  }
-  function newPendulum() {
-    const x = W / 2, topY = 40;
-    const r = 22 + Math.random() * 6;
-    pendulumAnchor = Bodies.circle(x, topY, 4, { isStatic: true });
-    pendulum = Bodies.circle(x, topY + 130, r, {
-      restitution: 0.1, friction: 0.3, density: 0.0012,
-      label: 'ball', plugin: { color: BALL_COLORS[ballIdx % BALL_COLORS.length], r }
+  function load() {
+    if (window.Matter) return Promise.resolve(window.Matter);
+    if (library) return library;
+    const attempt = new Promise((resolve,reject) => {
+      const script = document.createElement('script');
+      const timeout = setTimeout(failed,10000);
+      function failed() { clearTimeout(timeout); script.remove(); reject(new Error('Matter.js fehlt')); }
+      script.src = 'https://cdn.jsdelivr.net/npm/matter-js@0.20.0/build/matter.min.js';
+      script.onload = () => { clearTimeout(timeout); if (window.Matter) resolve(window.Matter); else failed(); };
+      script.onerror = failed;
+      document.head.append(script);
     });
-    const rope = Constraint.create({ bodyA: pendulumAnchor, bodyB: pendulum, length: 130, stiffness: 0.02 });
-    Composite.add(world, [pendulumAnchor, pendulum, rope]);
-    pendulum.rope = rope; pendulum.r = r;
+    library = attempt;
+    attempt.catch(() => { if (library === attempt) library = null; });
+    return attempt;
+  }
+  async function prepare() {
+    startBtn.disabled = true;
+    startBtn.textContent = 'Physik lädt …';
+    error.textContent = '';
+    try { physics = await load(); startBtn.textContent = 'Los stapeln'; }
+    catch { error.textContent = 'Die Physik konnte nicht laden. Prüfe die Internetverbindung.'; startBtn.textContent = 'Erneut laden'; }
+    finally { startBtn.disabled = false; }
+  }
+  function resize() {
+    width = cv.clientWidth; height = cv.clientHeight;
+    scale = Math.min(1.38, width / 360, height / 310) || 1;
+    pixelRatio = Math.min(2, devicePixelRatio || 1);
+    cv.width = Math.round(width * pixelRatio); cv.height = Math.round(height * pixelRatio);
+    ctx.setTransform(pixelRatio,0,0,pixelRatio,0,0);
+    draw();
+  }
+  function topOfStack() {
+    let top = 0;
+    for (let i = 0; i < settledCount; i++) top = Math.min(top, balls[i].bounds.min.y);
+    return top;
   }
   function drop() {
-    if (!pendulum || !running) return;
-    Composite.remove(world, pendulum.rope);
-    balls.push(pendulum);
-    pendulum = null;
-    setTimeout(newPendulum, 350);
+    if (!playing || pending || clock < spawnAt || balls.length >= 110) return;
+    const { Bodies, Body, Composite } = physics;
+    const x = targetX(), y = topOfStack() - 127;
+    const ball = Bodies.circle(x,y,R,{
+      friction:.65, frictionStatic:1, frictionAir:.025, restitution:.025,
+      plugin:{ color:COLORS[balls.length % COLORS.length] }
+    });
+    Body.setVelocity(ball,{x:Math.cos(clock / 470) * 1.1,y:0});
+    Composite.add(engine.world,ball);
+    balls.push(ball); pending = ball; lastDrop = clock;
+    hint.textContent = 'Kugel landet …';
   }
-  function maxHeight() {
-    if (!balls.length) return 0;
-    const gy = H - 36;
-    let max = 0;
-    for (const b of balls) max = Math.max(max, gy - (b.position.y + b.plugin.r));
-    return max;
-  }
-  function checkFall() {
-    for (const b of balls) {
-      if (b.position.y > H + 60 || b.position.x < -40 || b.position.x > W + 40) return true;
+  function targetX() { return Math.sin(clock / 470) * 72; }
+  function step() {
+    clock += STEP;
+    physics.Engine.update(engine, STEP);
+    if (balls.some(ball => ball.position.y > 78)) { end(); return; }
+    if (pending) {
+      const elapsed = clock - lastDrop;
+      if (elapsed >= 650 && pending.position.y >= topOfStack() - R * 2 - 5 && Math.abs(pending.velocity.y) < .7) {
+        if (elapsed < 1150 && balls.some(ball => Math.abs(ball.velocity.y) > .9 || Math.abs(ball.velocity.x) > .8)) return;
+        settledCount = balls.length;
+        pending = null; spawnAt = clock + 160;
+        const heightCm = Math.round(-topOfStack() / 2);
+        scoreCm = Math.max(scoreCm,heightCm);
+        score.textContent = 'Höhe: ' + heightCm + ' cm';
+        hint.textContent = 'Zum Fallenlassen tippen';
+        if (balls.length >= 110) end('Maximale Stapelhöhe erreicht.');
+      } else if (elapsed > 5300) end('Die Kugel hat keinen Halt gefunden.');
     }
-    // Turm kippt: Ball deutlich unter der Plattform und nicht pendelnd
-    return false;
+    const cameraTarget = Math.min(0, topOfStack() + (height / scale - 200) * .55);
+    camera += (cameraTarget - camera) * .10;
   }
-
   function loop(now) {
-    if (!running) return;
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
-    Engine.update(engine, dt * 1000);
-    const h = maxHeight();
-    scoreEl.textContent = 'Höhe: ' + Math.round(h * 0.5) + ' cm';
-    if (checkFall()) return gameOver();
+    if (!playing) return;
+    accumulated += Math.min(50,last ? now - last : 0); last = now;
+    while (playing && accumulated >= STEP) { accumulated -= STEP; step(); }
     draw();
-    raf = requestAnimationFrame(loop);
+    if (playing) frame = requestAnimationFrame(loop);
+  }
+  function drawBall(x,y,color) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffffbf';
+    ctx.beginPath(); ctx.ellipse(x - 7,y - 8,6,3,-.65,0,Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffdf98'; ctx.fillRect(x - 5,y - R - 2,10,6);
+    ctx.strokeStyle = '#ffdf98'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x,y - R - 4,3,Math.PI,Math.PI * 2); ctx.stroke();
   }
   function draw() {
-    ctx.clearRect(0, 0, W, H);
-    // Hintergrund
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#0b1a12'); g.addColorStop(1, '#0f172a');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    // Boden
-    ctx.fillStyle = '#3f2d1a';
-    ctx.fillRect(0, H - 36, W, 36);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(0, H - 40, W, 6);
-    // Kugeln
-    for (const b of [...balls, ...(pendulum ? [pendulum] : [])]) {
-      const r = b.plugin.r;
-      ctx.fillStyle = b.plugin.color;
-      ctx.beginPath(); ctx.arc(b.position.x, b.position.y, r, 0, 6.29); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,.75)';
-      ctx.beginPath(); ctx.arc(b.position.x - r * 0.3, b.position.y - r * 0.3, r * 0.25, 0, 6.29); ctx.fill();
-      // Aufhänger
-      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(b.position.x, b.position.y - r - 4, 4, 0, 6.29); ctx.stroke();
+    if (!width || !height) return;
+    const sky = ctx.createLinearGradient(0,0,0,height);
+    sky.addColorStop(0,'#0e2530'); sky.addColorStop(1,'#183c38');
+    ctx.fillStyle = sky; ctx.fillRect(0,0,width,height);
+    ctx.save();
+    ctx.translate(width / 2,height - Math.min(height * .21,104) - camera * scale);
+    ctx.scale(scale,scale);
+    ctx.fillStyle = '#fae0a6'; ctx.fillRect(-PLATFORM / 2,0,PLATFORM,5);
+    ctx.fillStyle = '#856256'; ctx.fillRect(-PLATFORM / 2,5,PLATFORM,12);
+    for (const ball of balls) drawBall(ball.position.x,ball.position.y,ball.plugin.color);
+    if (!pending) {
+      const x = targetX(), y = topOfStack() - 127;
+      ctx.strokeStyle = '#f6e5bc66'; ctx.lineWidth = 1;
+      ctx.setLineDash([5,5]); ctx.beginPath(); ctx.moveTo(x,y + R); ctx.lineTo(x,topOfStack()); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#e3d5b0'; ctx.beginPath(); ctx.moveTo(0,y - 83); ctx.lineTo(x,y - R - 6); ctx.stroke();
+      drawBall(x,y,COLORS[balls.length % COLORS.length]);
     }
+    ctx.restore();
   }
   function start() {
-    if (!engine) { resize(); setup(); }
-    Composite.clear(world, false);
-    Composite.add(world, ground);
-    Composite.add(world, [
-      Bodies.rectangle(-20, H / 2, 40, H * 2, { isStatic: true }),
-      Bodies.rectangle(W + 20, H / 2, 40, H * 2, { isStatic: true }),
-    ]);
-    balls = []; ballIdx = 0; newPendulum();
-    running = true; last = performance.now();
+    if (!physics) { prepare(); return; }
+    if (!paused) {
+      engine = physics.Engine.create({ positionIterations:10, velocityIterations:8, enableSleeping:true });
+      const ground = physics.Bodies.rectangle(0,11,PLATFORM,22,{isStatic:true,friction:1,frictionStatic:2});
+      physics.Composite.add(engine.world,ground);
+      balls = []; pending = null; clock = 0; camera = 0; spawnAt = 0; scoreCm = 0; settledCount = 0;
+      score.textContent = 'Höhe: 0 cm';
+      hint.textContent = 'Zum Fallenlassen tippen';
+    }
+    paused = false; playing = true; last = 0; accumulated = 0;
     overlay.classList.add('hidden');
-    cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
+    frame = requestAnimationFrame(loop);
   }
-  function gameOver() {
-    running = false; cancelAnimationFrame(raf);
-    const h = Math.round(maxHeight() * 0.5);
-    const best = +(localStorage.getItem(BEST_KEY) || 0);
-    if (h > best) localStorage.setItem(BEST_KEY, String(h));
-    bestEl.textContent = 'Best: ' + Math.max(best, h) + ' cm';
-    ovScore.textContent = h + ' cm · Best: ' + Math.max(best, h) + ' cm';
-    startBtn.textContent = 'Nochmal';
+  function end(reason = 'Der Turm ist gefallen.') {
+    if (!playing) return;
+    playing = false; cancelAnimationFrame(frame);
+    if (scoreCm > best) {
+      best = scoreCm;
+      try { localStorage.setItem(KEY,String(best)); } catch {}
+    }
+    showRecord();
+    result.textContent = scoreCm + ' cm';
+    document.getElementById('help').textContent = reason;
+    startBtn.textContent = 'Nochmals stapeln';
     overlay.classList.remove('hidden');
+    startBtn.focus();
   }
-  cv.addEventListener('pointerdown', e => { e.preventDefault(); drop(); });
-  startBtn.addEventListener('click', start);
-  resize(); setup();
-  const b = localStorage.getItem(BEST_KEY);
-  bestEl.textContent = 'Best: ' + (b ? b + ' cm' : '–');
+  cv.addEventListener('pointerdown', e => { if (e.isPrimary) drop(); });
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Space' && !e.repeat && playing) { e.preventDefault(); drop(); }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden || !playing) return;
+    playing = false; paused = true; cancelAnimationFrame(frame);
+    document.getElementById('help').textContent = 'Die Runde ist pausiert.';
+    result.textContent = '';
+    startBtn.textContent = 'Weiterspielen';
+    overlay.classList.remove('hidden');
+  });
+  startBtn.addEventListener('click',start);
+  window.addEventListener('resize',resize);
+  resize(); prepare();
 })();
 </script>
 </body>
